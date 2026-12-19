@@ -68,3 +68,20 @@ DEFAULT_FORWARD_ATTRIBUTES: Final = []
 CONF_CHANNEL_MAP: Final = "channel_map"
 DEFAULT_CHANNEL_MAP: Final = {}
 
+# Multi-target (v0.6+). Target names must match TARGET_NAME_PATTERN.
+CONF_TARGETS: Final = "targets"
+CONF_ENABLED: Final = "enabled"
+DEFAULT_TARGET_ENABLED: Final = True
+TARGET_NAME_PATTERN: Final = r"^[a-z0-9_]+$"
+
+# Per-target (or legacy top-level) TLS / DNS override options.
+CONF_VERIFY_SSL: Final = "verify_ssl"
+CONF_TLS_CA_FILE: Final = "tls_ca_file"
+CONF_RESOLVE_IP: Final = "resolve_ip"
+DEFAULT_VERIFY_SSL: Final = True
+
+DATA_TARGETS: Final = "targets"
+DATA_MULTI_TARGET: Final = "multi_target"
+DATA_WORKERS: Final = "workers"
+DATA_SESSIONS: Final = "sessions"
+

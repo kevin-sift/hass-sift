@@ -58,11 +58,13 @@ class IngestWorker:
         max_retries: int,
         backoff_base: float,
         backoff_max: float,
+        target_name: str | None = None,
     ) -> None:
         self._session = session
         self._api_uri = api_uri
         self._api_key = api_key
         self._asset = asset
+        self._target_name = target_name
         self.stats = stats
         self._flush_interval = flush_interval
         self._max_batch_points = max_batch_points
@@ -90,7 +92,11 @@ class IngestWorker:
                 self._queue.put_nowait(point)
             except asyncio.QueueFull:
                 self.stats["dropped_points"] = int(self.stats["dropped_points"]) + 1
-                _LOGGER.warning("Sift ingest queue full; dropping point for %s", point.channel)
+                _LOGGER.warning(
+                    "%s ingest queue full; dropping point for %s",
+                    self._log_label(),
+                    point.channel,
+                )
         self.stats["queue_depth"] = self._queue.qsize()
 
     async def start(self) -> None:
@@ -98,7 +104,12 @@ class IngestWorker:
         if self._task is not None:
             return
         self._stopped.clear()
-        self._task = asyncio.create_task(self._run(), name="sift_ingest_worker")
+        task_name = (
+            f"sift_ingest_worker_{self._target_name}"
+            if self._target_name
+            else "sift_ingest_worker"
+        )
+        self._task = asyncio.create_task(self._run(), name=task_name)
 
     async def stop(self) -> None:
         """Stop worker and best-effort flush remaining points.
@@ -143,7 +154,7 @@ class IngestWorker:
                 raise
             except Exception:  # noqa: BLE001 — keep worker alive
                 self._in_flight = []
-                _LOGGER.exception("Sift ingest worker error; continuing")
+                _LOGGER.exception("%s ingest worker error; continuing", self._log_label())
                 await asyncio.sleep(1)
 
     async def _collect_batch(self) -> list[IngestPoint]:
@@ -227,7 +238,12 @@ class IngestWorker:
             validated = PAYLOAD_SCHEMA(payload)
         except Exception as exc:  # noqa: BLE001
             self._record_failure(f"payload validation: {exc}")
-            _LOGGER.error("Dropping invalid Sift batch (%s points): %s", len(points), exc)
+            _LOGGER.error(
+                "Dropping invalid %s batch (%s points): %s",
+                self._log_label(),
+                len(points),
+                exc,
+            )
             return False
 
         headers = {
@@ -244,7 +260,9 @@ class IngestWorker:
                     if resp.status == 200:
                         self._record_success()
                         _LOGGER.debug(
-                            "Sent %s point(s) to Sift successfully", len(points)
+                            "Sent %s point(s) to %s successfully",
+                            len(points),
+                            self._log_label(),
                         )
                         return True
 
@@ -252,7 +270,8 @@ class IngestWorker:
                         self.stats["auth_failed"] = True
                         self._record_failure(f"HTTP {resp.status}: {body[:200]}")
                         _LOGGER.error(
-                            "Sift auth error %s; not retrying. Body: %s",
+                            "%s auth error %s; not retrying. Body: %s",
+                            self._log_label(),
                             resp.status,
                             body[:500],
                         )
@@ -261,7 +280,8 @@ class IngestWorker:
                     if resp.status == 400:
                         self._record_failure(f"HTTP 400: {body[:200]}")
                         _LOGGER.error(
-                            "Sift rejected batch (400); dropping %s point(s): %s",
+                            "%s rejected batch (400); dropping %s point(s): %s",
+                            self._log_label(),
                             len(points),
                             body[:500],
                         )
@@ -270,7 +290,8 @@ class IngestWorker:
                     if resp.status in _RETRYABLE_STATUS and attempt < self._max_retries:
                         delay = self._backoff_delay(attempt)
                         _LOGGER.warning(
-                            "Sift API %s (attempt %s/%s); retry in %.2fs: %s",
+                            "%s API %s (attempt %s/%s); retry in %.2fs: %s",
+                            self._log_label(),
                             resp.status,
                             attempt + 1,
                             self._max_retries + 1,
@@ -282,7 +303,8 @@ class IngestWorker:
 
                     self._record_failure(f"HTTP {resp.status}: {body[:200]}")
                     _LOGGER.error(
-                        "Sift API error %s after retries; dropping %s point(s): %s",
+                        "%s API error %s after retries; dropping %s point(s): %s",
+                        self._log_label(),
                         resp.status,
                         len(points),
                         body[:500],
@@ -293,7 +315,8 @@ class IngestWorker:
                 if attempt < self._max_retries:
                     delay = self._backoff_delay(attempt)
                     _LOGGER.warning(
-                        "Sift transport error (attempt %s/%s); retry in %.2fs: %s",
+                        "%s transport error (attempt %s/%s); retry in %.2fs: %s",
+                        self._log_label(),
                         attempt + 1,
                         self._max_retries + 1,
                         delay,
@@ -303,12 +326,19 @@ class IngestWorker:
                     continue
                 self._record_failure(str(exc))
                 _LOGGER.exception(
-                    "Sift transport error after retries; dropping %s point(s)",
+                    "%s transport error after retries; dropping %s point(s)",
+                    self._log_label(),
                     len(points),
                 )
                 return False
 
         return False
+
+    def _log_label(self) -> str:
+        """Return a log prefix that never includes credentials."""
+        if self._target_name:
+            return f"Sift[{self._target_name}]"
+        return "Sift"
 
     def _backoff_delay(self, attempt: int) -> float:
         delay = self._backoff_base * (2**attempt)
