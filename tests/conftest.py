@@ -54,6 +54,13 @@ if "homeassistant" not in sys.modules:
     util = types.ModuleType("homeassistant.util")
     dt = types.ModuleType("homeassistant.util.dt")
 
+    def utcnow():
+        from datetime import datetime, timezone
+
+        return datetime.now(timezone.utc)
+
+    dt.utcnow = utcnow
+
     discovery = types.ModuleType("homeassistant.helpers.discovery")
 
     async def async_load_platform(*_a, **_k):

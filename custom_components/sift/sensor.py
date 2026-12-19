@@ -11,7 +11,58 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
-from .const import DATA_STATS, DOMAIN
+from .const import DATA_MULTI_TARGET, DATA_STATS, DATA_TARGETS, DOMAIN
+from .targets import diagnostic_object_ids
+
+
+def _stat_sensors(
+    stats: dict[str, Any],
+    *,
+    target_name: str | None,
+) -> list[SiftStatSensor]:
+    """Build the four diagnostic sensors for one target (or legacy mode)."""
+    object_ids = diagnostic_object_ids(target_name)
+    if target_name is None:
+        labels = {
+            "last_success": "Sift last success",
+            "consecutive_failures": "Sift consecutive failures",
+            "queue_depth": "Sift queue depth",
+            "dropped_points": "Sift dropped points",
+        }
+    else:
+        labels = {
+            "last_success": f"Sift {target_name} last success",
+            "consecutive_failures": f"Sift {target_name} consecutive failures",
+            "queue_depth": f"Sift {target_name} queue depth",
+            "dropped_points": f"Sift {target_name} dropped points",
+        }
+    return [
+        SiftStatSensor(
+            stats,
+            labels["last_success"],
+            object_ids["last_success"],
+            "last_success",
+            True,
+        ),
+        SiftStatSensor(
+            stats,
+            labels["consecutive_failures"],
+            object_ids["consecutive_failures"],
+            "consecutive_failures",
+        ),
+        SiftStatSensor(
+            stats,
+            labels["queue_depth"],
+            object_ids["queue_depth"],
+            "queue_depth",
+        ),
+        SiftStatSensor(
+            stats,
+            labels["dropped_points"],
+            object_ids["dropped_points"],
+            "dropped_points",
+        ),
+    ]
 
 
 async def async_setup_platform(
@@ -21,19 +72,21 @@ async def async_setup_platform(
     discovery_info: DiscoveryInfoType | None = None,
 ) -> None:
     """Set up Sift diagnostic sensors."""
-    stats = (hass.data.get(DOMAIN) or {}).get(DATA_STATS)
-    if not stats:
-        return
-    async_add_entities(
-        [
-            SiftStatSensor(stats, "Sift last success", "sift_last_success", "last_success", True),
-            SiftStatSensor(
-                stats, "Sift consecutive failures", "sift_consecutive_failures", "consecutive_failures"
-            ),
-            SiftStatSensor(stats, "Sift queue depth", "sift_queue_depth", "queue_depth"),
-            SiftStatSensor(stats, "Sift dropped points", "sift_dropped_points", "dropped_points"),
-        ]
-    )
+    data = hass.data.get(DOMAIN) or {}
+    entities: list[SiftStatSensor] = []
+
+    if data.get(DATA_MULTI_TARGET):
+        for name, target in (data.get(DATA_TARGETS) or {}).items():
+            stats = target.get(DATA_STATS)
+            if stats:
+                entities.extend(_stat_sensors(stats, target_name=name))
+    else:
+        stats = data.get(DATA_STATS)
+        if stats:
+            entities.extend(_stat_sensors(stats, target_name=None))
+
+    if entities:
+        async_add_entities(entities)
 
 
 class SiftStatSensor(SensorEntity):

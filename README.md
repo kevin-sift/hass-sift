@@ -15,6 +15,8 @@ sift:
   asset: my_hass_asset_name
 ```
 
+The legacy single-target keys above remain fully supported. v0.6.0 also accepts a `targets:` map (see [Multi-target / multi-environment](#multi-target--multi-environment-v060)). Do **not** mix top-level `api_uri` / `api_key` / `asset` with `targets:`.
+
 ### Filtering
 
 ```yaml
@@ -58,10 +60,11 @@ sift:
 - Optional `channel_map` renames selected entity channels (v0.5.1+; opt-in; single-name, no dual-publish).
 - Optional `forward_attributes` adds `{base}.{attr}` channels (v0.5+; opt-in; `base` respects `channel_map`).
 - Skips `unknown` / `unavailable` / empty / removed entities.
-- Uses **one** shared `aiohttp` session, a **bounded queue**, and a **single worker** that batches points into schemaless POSTs.
+- Legacy mode uses **one** shared `aiohttp` session, a **bounded queue**, and a **single worker** that batches points into schemaless POSTs.
+- Multi-target mode gives each enabled target its own session, queue, worker, stats, and retry/backoff loop.
 - Retries transient HTTP/network failures with exponential backoff. **Does not** retry 401/403 (sets `auth_failed` in stats).
 - When the queue is full, **oldest** points are dropped (`dropped_points` counter).
-- Runtime stats live at `hass.data["sift"]["stats"]` and are exposed as diagnostic entities (v0.4+): `last_success`, `consecutive_failures`, `dropped_points`, `queue_depth`, `auth_failed`, `last_error`.
+- Runtime stats live at `hass.data["sift"]["stats"]` in legacy mode, or per target at `hass.data["sift"]["targets"][<name>]["stats"]` in multi-target mode, and are exposed as diagnostic entities (v0.4+): `last_success`, `consecutive_failures`, `dropped_points`, `queue_depth`, `auth_failed`, `last_error`.
 - No recorder backfill — points missed while Sift/API was unreachable are not replayed.
 
 
@@ -134,6 +137,82 @@ sift:
 * Empty mapped names are rejected by config validation.
 * Heartbeat / log channels are unchanged by `channel_map` (they are not entity state ingest).
 
+### Multi-target / multi-environment (v0.6.0+)
+
+Stream the same Home Assistant data to more than one Sift environment. Each named target can be enabled or disabled independently and can override ingest settings.
+
+Target names must match `[a-z0-9_]+`. When `enabled: false`, that target creates no session, worker, or diagnostic entities.
+
+```yaml
+sift:
+  # Shared defaults inherited by every target unless overridden:
+  flush_interval: 0.25
+  filter:
+    include_domains:
+      - sensor
+      - climate
+  channel_map:
+    sensor.garagefridge_temperature: home.garage.fridge.temperature
+  health_stale_after: 300
+  heartbeat:
+    enabled: true
+    interval: 60
+
+  targets:
+    local:
+      enabled: true
+      api_uri: https://api.sift.test:8443/api/v2/ingest
+      api_key: !secret sift_local_api_key
+      asset: limburghome_ha
+      # Local kind / mkcert stack: trust the LAN CA and skip .test DNS.
+      tls_ca_file: /config/sift-local-ca.pem
+      resolve_ip: 192.168.50.185
+    dev:
+      enabled: true
+      api_uri: https://<dev-uri>/api/v2/ingest
+      api_key: !secret sift_dev_api_key
+      asset: limburghome_ha
+      # Optional per-target override (does not change the local target):
+      channel_map:
+        sensor.garagefridge_temperature: lab.garage.fridge.temperature
+    staging:
+      enabled: false
+      api_uri: https://<staging-uri>/api/v2/ingest
+      api_key: !secret sift_staging_api_key
+      asset: limburghome_ha
+```
+
+Per-target overrides (inherit top-level defaults when omitted):
+
+* `channel_map`, `filter`, `forward_attributes`
+* `flush_interval`, `max_batch_points`, `queue_maxsize`, `max_retries`, `backoff_base`, `backoff_max`
+* `health_stale_after`
+
+TLS / network options (legacy top-level **or** per-target):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `verify_ssl` | `true` | Verify the ingest TLS certificate |
+| `tls_ca_file` | unset | PEM CA bundle / root cert, e.g. `/config/sift-local-ca.pem` |
+| `resolve_ip` | unset | Connect to this IP for the `api_uri` hostname while keeping SNI and the HTTP `Host` header |
+
+`tls_ca_file` requires `verify_ssl: true`. `resolve_ip` must be an IPv4 or IPv6 address, and `api_uri` must include a hostname.
+
+A local stack such as `https://api.sift.test:8443/api/v2/ingest` often needs both `tls_ca_file` (Home Assistant does not trust mkcert by default) and `resolve_ip` (Home Assistant often cannot resolve `.test` names over LAN DNS). The same three keys also work on a legacy single-target config:
+
+```yaml
+sift:
+  api_uri: https://api.sift.test:8443/api/v2/ingest
+  api_key: !secret sift_local_api_key
+  asset: limburghome_ha
+  tls_ca_file: /config/sift-local-ca.pem
+  resolve_ip: 192.168.50.185
+```
+
+State events, optional log forwarding, and heartbeat points fan out to every **enabled** target. Each target applies its own `filter`, `channel_map`, `forward_attributes`, and `asset`. One slow or unreachable target does not stall the others.
+
+`forward_logs` and `heartbeat` stay top-level. Heartbeat remains a single Home Assistant entity (`binary_sensor.sift_heartbeat`); its points are copied to every enabled target.
+
 ## Technical Notes
 
 * Prototype; manually installed. Future work: Config Flow / HACS.
@@ -168,7 +247,9 @@ Notes:
 
 ### Health diagnostics + heartbeat canary (v0.4+)
 
-Always creates diagnostic entities so HA (and Limburg Home) can see cold ingest while the HA UI still looks fine:
+Always creates diagnostic entities so HA (and Limburg Home) can see cold ingest while the HA UI still looks fine.
+
+**Legacy single-target IDs** (unchanged):
 
 | Entity | Meaning |
 |---|---|
@@ -177,6 +258,18 @@ Always creates diagnostic entities so HA (and Limburg Home) can see cold ingest 
 | `sensor.sift_consecutive_failures` | int |
 | `sensor.sift_queue_depth` | current queue depth |
 | `sensor.sift_dropped_points` | cumulative drop-oldest overflows |
+
+**Multi-target IDs** (`targets:` mode), per enabled target `<name>`:
+
+| Entity | Meaning |
+|---|---|
+| `binary_sensor.sift_<name>_ingest_ok` | same as legacy ingest OK, for that target |
+| `sensor.sift_<name>_last_success` | last successful POST for that target |
+| `sensor.sift_<name>_consecutive_failures` | consecutive failures for that target |
+| `sensor.sift_<name>_queue_depth` | queue depth for that target |
+| `sensor.sift_<name>_dropped_points` | drop-oldest overflows for that target |
+
+`binary_sensor.sift_heartbeat` stays a single shared entity in both modes.
 
 Optional heartbeat (off by default) toggles a canary entity on an interval **and** force-enqueues it through the same ingest queue (bypasses entity filter):
 
@@ -196,7 +289,7 @@ Canary channel / entity: `binary_sensor.sift_heartbeat` (values `on`/`off`).
 **Limburg Home validation**
 
 1. Deploy `custom_components/sift/` (v0.4.0+) and enable `heartbeat.enabled: true`.
-2. Confirm HA entities appear: `binary_sensor.sift_ingest_ok`, `sensor.sift_last_success`, `binary_sensor.sift_heartbeat`.
+2. Confirm HA entities appear: `binary_sensor.sift_ingest_ok`, `sensor.sift_last_success`, `binary_sensor.sift_heartbeat` (legacy mode). In `targets:` mode, look for `binary_sensor.sift_<name>_ingest_ok` and the matching per-target sensors.
 3. On asset `limburghome_ha`, channel `binary_sensor.sift_heartbeat` should update about every `interval` seconds.
 4. Kill API key / block network → within ≤1–2 flush+backoff cycles, `binary_sensor.sift_ingest_ok` goes `off`; HA otherwise healthy.
 5. Restore → sensor returns `on`; canary resumes without HA restart.

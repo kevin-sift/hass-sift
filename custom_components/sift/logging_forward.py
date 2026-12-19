@@ -12,6 +12,7 @@ from .ingest import IngestPoint
 
 if TYPE_CHECKING:
     import asyncio
+    from collections.abc import Sequence
 
     from .ingest import IngestWorker
 
@@ -65,7 +66,8 @@ class SiftLogHandler(logging.Handler):
         self,
         *,
         loop: asyncio.AbstractEventLoop,
-        worker: IngestWorker,
+        worker: IngestWorker | None = None,
+        workers: Sequence[IngestWorker] | None = None,
         min_level: int,
         logger_prefixes: list[str],
         channel: str,
@@ -73,7 +75,12 @@ class SiftLogHandler(logging.Handler):
     ) -> None:
         super().__init__(level=min_level)
         self._loop = loop
-        self._worker = worker
+        if workers is not None:
+            self._workers = list(workers)
+        elif worker is not None:
+            self._workers = [worker]
+        else:
+            raise ValueError("worker or workers is required")
         self._logger_prefixes = logger_prefixes
         self._channel = channel
         self._max_message_length = max_message_length
@@ -109,7 +116,8 @@ class SiftLogHandler(logging.Handler):
             if self._loop.is_closed():
                 return
 
-            self._loop.call_soon_threadsafe(self._worker.enqueue, point)
+            for target_worker in self._workers:
+                self._loop.call_soon_threadsafe(target_worker.enqueue, point)
         except Exception:  # noqa: BLE001 — never raise from logging
             self.handleError(record)
 
@@ -117,7 +125,8 @@ class SiftLogHandler(logging.Handler):
 def attach_log_handler(
     *,
     loop: asyncio.AbstractEventLoop,
-    worker: IngestWorker,
+    worker: IngestWorker | None = None,
+    workers: Sequence[IngestWorker] | None = None,
     level_name: str,
     loggers: list[str],
     channel: str,
@@ -128,10 +137,13 @@ def attach_log_handler(
     Empty ``loggers`` attaches to the ``homeassistant`` logger (children
     propagate). Named prefixes attach to those loggers only. Root is not
     used by default — HA does not propagate into root the way stdlib apps do.
+
+    Pass ``workers`` to fan each log line out to every enabled target.
     """
     handler = SiftLogHandler(
         loop=loop,
         worker=worker,
+        workers=workers,
         min_level=parse_level(level_name),
         # When attaching directly to named loggers, do not also filter by prefix
         # (prefix filter is for root/catch-all mode). Empty list = no prefix filter.

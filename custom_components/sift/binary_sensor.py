@@ -17,10 +17,13 @@ from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from .const import (
     CONF_HEALTH_STALE_AFTER,
     DATA_HEARTBEAT_ENTITY,
+    DATA_MULTI_TARGET,
     DATA_STATS,
+    DATA_TARGETS,
     DEFAULT_HEALTH_STALE_AFTER,
     DOMAIN,
 )
+from .targets import diagnostic_object_ids
 
 
 async def async_setup_platform(
@@ -31,17 +34,37 @@ async def async_setup_platform(
 ) -> None:
     """Set up Sift binary sensors (YAML discovery)."""
     data = hass.data.get(DOMAIN) or {}
-    stats = data.get(DATA_STATS)
-    if not stats:
-        return
-    stale_after = data.get(CONF_HEALTH_STALE_AFTER, DEFAULT_HEALTH_STALE_AFTER)
-    entities: list[BinarySensorEntity] = [
-        SiftIngestOkBinarySensor(stats, stale_after),
-    ]
+    entities: list[BinarySensorEntity] = []
+
+    if data.get(DATA_MULTI_TARGET):
+        for name, target in (data.get(DATA_TARGETS) or {}).items():
+            stats = target.get(DATA_STATS)
+            if not stats:
+                continue
+            object_ids = diagnostic_object_ids(name)
+            stale_after = target.get(
+                CONF_HEALTH_STALE_AFTER, DEFAULT_HEALTH_STALE_AFTER
+            )
+            entities.append(
+                SiftIngestOkBinarySensor(
+                    stats,
+                    stale_after,
+                    name=f"Sift {name} ingest OK",
+                    unique_id=object_ids["ingest_ok"],
+                )
+            )
+    else:
+        stats = data.get(DATA_STATS)
+        if stats:
+            stale_after = data.get(CONF_HEALTH_STALE_AFTER, DEFAULT_HEALTH_STALE_AFTER)
+            entities.append(SiftIngestOkBinarySensor(stats, stale_after))
+
     heartbeat = data.get(DATA_HEARTBEAT_ENTITY)
     if heartbeat is not None:
         entities.append(heartbeat)
-    async_add_entities(entities)
+
+    if entities:
+        async_add_entities(entities)
 
 
 class SiftIngestOkBinarySensor(BinarySensorEntity):
@@ -53,9 +76,20 @@ class SiftIngestOkBinarySensor(BinarySensorEntity):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_should_poll = True
 
-    def __init__(self, stats: dict[str, Any], stale_after: int) -> None:
+    def __init__(
+        self,
+        stats: dict[str, Any],
+        stale_after: int,
+        *,
+        name: str | None = None,
+        unique_id: str | None = None,
+    ) -> None:
         self._stats = stats
         self._stale_after = stale_after
+        if name is not None:
+            self._attr_name = name
+        if unique_id is not None:
+            self._attr_unique_id = unique_id
 
     @property
     def is_on(self) -> bool:
